@@ -1,2 +1,441 @@
-getgenv().SCRIPT_KEY = "KEYLESS"
-loadstring(game:HttpGet("https://api.jnkie.com/api/v1/luascripts/public/c3069f48057934e27d8c8214f12340817a380a36e56dee0f235e39bc697ebe55/download"))()
+
+local SCRIPT_URL = "https://raw.githubusercontent.com/NergSaken/NergSaken/refs/heads/main/nergsaken_obfuscator_parserfix_v2_obfuscated.lua"
+local VERSION = "v4.5.4"
+local LOGO_ICON = 132357105915423
+local OBSIDIAN_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/3674d51ec8ca046a3b21b2bb17317eee12ecac89/Library.lua"
+local V2_FILE = "NergBlock/plus_config.json"
+
+if rawget(_G, "__NERG_LOADER_BUSY") or rawget(_G, "__NERG_BOOT_N") then
+	print("[NERG] already loading — skipped duplicate execute")
+	return
+end
+
+local loaderToken = {}
+rawset(_G, "__NERG_LOADER_BUSY", loaderToken)
+
+local function clearBusy()
+	if rawget(_G, "__NERG_LOADER_BUSY") == loaderToken then
+		rawset(_G, "__NERG_LOADER_BUSY", nil)
+	end
+end
+
+local httpService = game:GetService("HttpService")
+
+-- WHY: close any prior idle error screen and unload any running instance before spawning ObsidianLoading, then re-assert loaderToken because prevLoaderClose/prevUnload clear __NERG_LOADER_BUSY.
+do
+	local prevLoaderClose = rawget(_G, "__NERG_LOADER_CLOSE")
+	rawset(_G, "__NERG_LOADER_CLOSE", nil)
+	if type(prevLoaderClose) == "function" then
+		pcall(prevLoaderClose)
+	end
+	local prevUnload = rawget(_G, "__NERG_UNLOAD") or rawget(_G, "__NERG_PLUS_SHUTDOWN") or rawget(_G, "NERG_KILLALL")
+	if type(prevUnload) == "function" then
+		pcall(prevUnload, "replaced by loader")
+	end
+	rawset(_G, "__NERG_LOADER_BUSY", loaderToken)
+end
+
+local PALETTES = {
+	["Holly Crimson"] = { "#E84545", "#130908", "#211110", "#5A332A", "#FFF7EC" },
+	["Steel Azure"] = { "#5EA8FF", "#0A0E17", "#131B2B", "#2A3B59", "#EEF5FF" },
+	["Winter Frost"] = { "#BAE6FD", "#0B1118", "#15202B", "#354C63", "#F4FAFF" },
+	["Blood Moon"] = { "#FF526D", "#13090F", "#23121C", "#593044", "#FFF0F3" },
+}
+
+local function readSavedTheme()
+	local chosen = "Holly Crimson"
+	pcall(function()
+		if isfile and readfile and isfile(V2_FILE) then
+			local rawJson = readfile(V2_FILE)
+			if type(rawJson) == "string" and #rawJson > 2 then
+				local decoded = httpService:JSONDecode(rawJson)
+				if type(decoded) == "table" and type(decoded.uiTheme) == "string" and PALETTES[decoded.uiTheme] then
+					chosen = decoded.uiTheme
+				end
+			end
+		end
+	end)
+	return chosen
+end
+
+local function fetchText(url)
+	local ok, res = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if not ok then
+		return nil, tostring(res)
+	end
+	if type(res) ~= "string" or #res == 0 then
+		return nil, "empty response"
+	end
+	return res, nil
+end
+
+if type(loadstring) ~= "function" then
+	clearBusy()
+	warn("[NERG-LOADER] executor missing loadstring — aborting")
+	return
+end
+
+local obsidianSrc, obsFetchErr = fetchText(OBSIDIAN_URL)
+if not obsidianSrc then
+	clearBusy()
+	warn("[NERG-LOADER] failed to download Obsidian UI: " .. tostring(obsFetchErr))
+	return
+end
+
+local obsidianUI = nil
+local loading = nil
+local progressLabel = nil
+local dirtyObsidian = false
+local lastPct = 0
+local creepGen = 0
+local creepThread = nil
+
+local function stopCreep()
+	creepGen += 1
+	local pending = creepThread
+	creepThread = nil
+	if pending then
+		pcall(task.cancel, pending)
+	end
+end
+
+local function initObsidianUi()
+	stopCreep()
+	progressLabel = nil
+	lastPct = 0
+	local okObsCompile, obsChunkOrErr = pcall(loadstring, obsidianSrc)
+	if not okObsCompile or type(obsChunkOrErr) ~= "function" then
+		return false, "failed to compile Obsidian UI: " .. tostring(obsChunkOrErr)
+	end
+
+	local okObsRun, lib = pcall(obsChunkOrErr)
+	if not okObsRun or type(lib) ~= "table" or type(lib.CreateLoading) ~= "function" then
+		return false, "Obsidian UI failed to initialize: " .. tostring(lib)
+	end
+
+	pcall(function()
+		local palette = PALETTES[readSavedTheme()] or PALETTES["Holly Crimson"]
+		if type(lib.Scheme) == "table" then
+			lib.Scheme.AccentColor = Color3.fromHex(palette[1])
+			lib.Scheme.BackgroundColor = Color3.fromHex(palette[2])
+			lib.Scheme.MainColor = Color3.fromHex(palette[3])
+			lib.Scheme.OutlineColor = Color3.fromHex(palette[4])
+			lib.Scheme.FontColor = Color3.fromHex(palette[5])
+		end
+	end)
+
+	local okLoading, ld = pcall(function()
+		return lib:CreateLoading({
+			Title = "NergPlus " .. VERSION,
+			Icon = LOGO_ICON,
+			CurrentStep = 0,
+			TotalSteps = 100,
+			ShowSidebar = false,
+			AlwaysOnTop = true,
+		})
+	end)
+
+	if not okLoading or type(ld) ~= "table" then
+		pcall(function()
+			if lib.Unload then lib:Unload() end
+		end)
+		return false, "CreateLoading failed: " .. tostring(ld)
+	end
+
+	obsidianUI = lib
+	loading = ld
+	dirtyObsidian = false
+	return true, nil
+end
+
+local okInit, initErr = initObsidianUi()
+if not okInit then
+	clearBusy()
+	warn("[NERG-LOADER] " .. tostring(initErr))
+	return
+end
+
+local function findProgressLabel()
+	if progressLabel and progressLabel.Parent then
+		return progressLabel
+	end
+	local gui = loading and loading.ScreenGui
+	if not gui then
+		return nil
+	end
+	for _, desc in ipairs(gui:GetDescendants()) do
+		if desc:IsA("TextLabel") and type(desc.Text) == "string" and desc.Text:match("^%d+/%d+$") then
+			progressLabel = desc
+			return desc
+		end
+	end
+	return nil
+end
+
+local function applyVisual(pct, title, desc)
+	if not loading or loading.Destroyed then
+		return
+	end
+	local target = math.clamp(math.floor((tonumber(pct) or 0) + 0.5), 0, 100)
+	if target < lastPct then
+		target = lastPct
+	end
+	lastPct = target
+	pcall(function()
+		loading:SetCurrentStep(target)
+		local lbl = findProgressLabel()
+		if lbl then
+			lbl.Text = tostring(target) .. "%"
+		end
+		if type(title) == "string" then
+			loading:SetMessage(title)
+		end
+		if type(desc) == "string" then
+			loading:SetDescription(desc)
+		end
+	end)
+end
+
+local function setProgress(pct, title, desc, skipWait)
+	stopCreep()
+	if not loading or loading.Destroyed then
+		return
+	end
+	applyVisual(pct, title, desc)
+	if not skipWait then
+		-- WHY: match Obsidian Library.TweenInfo (0.1s) so each stage bar tween finishes cleanly instead of snapping.
+		task.wait(0.11)
+	end
+end
+
+local function startCreep(fromPct, capPct, title, desc)
+	stopCreep()
+	if not loading or loading.Destroyed then
+		return
+	end
+	applyVisual(fromPct, title, desc)
+	local myGen = creepGen
+	local span = math.max(1, capPct - lastPct)
+	creepThread = task.spawn(function()
+		while creepGen == myGen and loading and not loading.Destroyed and lastPct < capPct do
+			local doneRatio = math.clamp((lastPct - fromPct) / span, 0, 1)
+			local stepDelay = 0.18 + 0.55 * doneRatio
+			task.wait(stepDelay)
+			if creepGen ~= myGen or not loading or loading.Destroyed or lastPct >= capPct then
+				break
+			end
+			applyVisual(lastPct + 1)
+		end
+		if creepGen == myGen then
+			creepThread = nil
+		end
+	end)
+end
+
+local function teardownDirtyUi()
+	stopCreep()
+	-- WHY: clean any partial main-script state or mutated Obsidian UI before closing or retrying a failed boot.
+	local partialUnload = rawget(_G, "__NERG_UNLOAD") or rawget(_G, "__NERG_PLUS_SHUTDOWN") or rawget(_G, "NERG_KILLALL")
+	if type(partialUnload) == "function" then
+		pcall(partialUnload, "loader cleanup")
+	end
+	pcall(function()
+		if obsidianUI and obsidianUI.Unload then
+			obsidianUI:Unload()
+		end
+	end)
+	pcall(function()
+		if loading and not loading.Destroyed and loading.ScreenGui then
+			loading.Destroyed = true
+			loading.ScreenGui:Destroy()
+		end
+	end)
+	if dirtyObsidian then
+		local domPurge = rawget(_G, "__NERG_DOM_PURGE")
+		if type(domPurge) == "function" then
+			pcall(domPurge)
+		end
+	end
+	progressLabel = nil
+	obsidianUI = nil
+	loading = nil
+	dirtyObsidian = false
+	lastPct = 0
+end
+
+local function closeLoader()
+	stopCreep()
+	rawset(_G, "__NERG_LOADER", nil)
+	rawset(_G, "__NERG_LOADER_CLOSE", nil)
+	rawset(_G, "__NERG_BOOT_N", nil)
+	clearBusy()
+	teardownDirtyUi()
+end
+
+local function finishLoading()
+	stopCreep()
+	rawset(_G, "__NERG_LOADER", nil)
+	rawset(_G, "__NERG_LOADER_CLOSE", nil)
+	rawset(_G, "__NERG_BOOT_N", nil)
+	clearBusy()
+	if loading and not loading.Destroyed then
+		pcall(function()
+			loading:Continue()
+		end)
+	end
+end
+
+local function friendlyError(stage, rawErr)
+	local text = tostring(rawErr or "unknown error")
+	local low = text:lower()
+	warn("[NERG-LOADER] " .. tostring(stage) .. ": " .. text)
+	if stage == "config" then
+		return "Script link is not set up yet. Paste your NergPlus release link into SCRIPT_URL at the top of the loader."
+	end
+	if low:find("httpget", 1, true) or low:find("not supported", 1, true) or low:find("missing", 1, true) then
+		return "Your executor could not download remote scripts. Try updating or switching executors."
+	end
+	if stage == "download" then
+		if low:find("404", 1, true) or low:find("not found", 1, true) then
+			return "The script link was not found. Grab the latest loader from our Discord."
+		end
+		return "Could not download NergPlus. Check your connection and tap Retry."
+	end
+	if stage == "compile" then
+		return "The downloaded script could not be prepared. Tap Retry or grab the latest loader from Discord."
+	end
+	return "NergPlus failed to start cleanly. Tap Retry or let us know on Discord."
+end
+
+local runningAttempt = false
+local runBoot
+
+local function showError(stage, rawErr)
+	stopCreep()
+	rawset(_G, "__NERG_LOADER", nil)
+	rawset(_G, "__NERG_BOOT_N", nil)
+	-- WHY: release busy lock while error page sits idle so re-executing after fixing SCRIPT_URL replaces the error screen cleanly.
+	clearBusy()
+	local msg = friendlyError(stage, rawErr)
+	if not loading or loading.Destroyed then
+		rawset(_G, "__NERG_LOADER_CLOSE", nil)
+		return
+	end
+	rawset(_G, "__NERG_LOADER_CLOSE", closeLoader)
+	pcall(function()
+		loading:SetErrorMessage(msg)
+		loading:SetErrorButtons({
+			{
+				Title = "Retry",
+				Variant = "Primary",
+				Callback = function()
+					if runningAttempt or not loading or loading.Destroyed then
+						return
+					end
+					if rawget(_G, "__NERG_LOADER_BUSY") or rawget(_G, "__NERG_BOOT_N") then
+						return
+					end
+					rawset(_G, "__NERG_LOADER_BUSY", loaderToken)
+					rawset(_G, "__NERG_LOADER_CLOSE", nil)
+					if dirtyObsidian then
+						-- WHY: rebuild a clean Obsidian instance from cached obsidianSrc when main script errored mid-boot.
+						teardownDirtyUi()
+						rawset(_G, "__NERG_LOADER_BUSY", loaderToken)
+						local okReinit, reinitErr = initObsidianUi()
+						if not okReinit then
+							clearBusy()
+							warn("[NERG-LOADER] retry UI reinit failed: " .. tostring(reinitErr))
+							return
+						end
+					else
+						lastPct = 0
+						pcall(function()
+							loading:ShowErrorPage(false)
+						end)
+					end
+					task.spawn(runBoot)
+				end,
+			},
+			{
+				Title = "Close",
+				Variant = "Secondary",
+				Callback = function()
+					closeLoader()
+				end,
+			},
+		})
+		loading:ShowErrorPage(true)
+	end)
+end
+
+runBoot = function()
+	if runningAttempt or not loading or loading.Destroyed then
+		return
+	end
+	runningAttempt = true
+	lastPct = 0
+	rawset(_G, "__NERG_LOADER_BUSY", loaderToken)
+	rawset(_G, "__NERG_LOADER_CLOSE", nil)
+
+	setProgress(10, "Starting Loader", "UI library ready")
+
+	if type(SCRIPT_URL) ~= "string" or SCRIPT_URL == "" or SCRIPT_URL:find("PASTE_YOUR_", 1, true) then
+		runningAttempt = false
+		showError("config", "SCRIPT_URL placeholder not replaced")
+		return
+	end
+
+	startCreep(15, 36, "Downloading NergPlus", "Fetching " .. VERSION .. " package...")
+	local mainSrc, dlErr = fetchText(SCRIPT_URL)
+	stopCreep()
+	if not mainSrc then
+		runningAttempt = false
+		showError("download", dlErr)
+		return
+	end
+
+	setProgress(38, "Preparing Script", "Compiling NergPlus " .. VERSION .. "...")
+	local okCompile, mainChunkOrErr = pcall(loadstring, mainSrc)
+	if not okCompile or type(mainChunkOrErr) ~= "function" then
+		runningAttempt = false
+		showError("compile", mainChunkOrErr)
+		return
+	end
+
+	local handoff = {
+		lib = obsidianUI,
+		loading = loading,
+		screenGui = loading.ScreenGui,
+		mainGui = obsidianUI.ScreenGui,
+		setProgress = setProgress,
+		finish = finishLoading,
+		fromLoader = true,
+	}
+	rawset(_G, "__NERG_LOADER", handoff)
+
+	-- WHY: keep progress gliding smoothly up to 56% if SCRIPT_URL runs a remote Jnkie stub before main script handoff starts at 58%.
+	startCreep(40, 56, "Launching NergPlus", "Connecting & unpacking release...")
+	dirtyObsidian = true
+	local okRun, runErr = pcall(mainChunkOrErr)
+	stopCreep()
+	runningAttempt = false
+
+	if not okRun then
+		showError("boot", runErr)
+		return
+	end
+
+	-- WHY: fallback safety net if main script returns cleanly without calling handoff.finish().
+	if loading and not loading.Destroyed then
+		finishLoading()
+	else
+		rawset(_G, "__NERG_LOADER", nil)
+		rawset(_G, "__NERG_LOADER_CLOSE", nil)
+		rawset(_G, "__NERG_BOOT_N", nil)
+		clearBusy()
+	end
+end
+
+runBoot()
