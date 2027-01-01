@@ -1,7 +1,8 @@
-
+-- NergPlus v4.6 — Pure Obsidian Loader
+-- THIS IS NOT NERGPLUS SOURCE SO ENJOY IT
 local SCRIPT_URL = "https://raw.githubusercontent.com/NergSaken/NergSaken/refs/heads/main/nergsaken_obfuscator_parserfix_v2_obfuscated.lua"
-local VERSION = "v4.5.4"
-local LOGO_ICON = 132357105915423
+local VERSION = "v4.6"
+local LOGO_ICON = 99591591127234
 local OBSIDIAN_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/3674d51ec8ca046a3b21b2bb17317eee12ecac89/Library.lua"
 local V2_FILE = "NergBlock/plus_config.json"
 
@@ -35,7 +36,10 @@ do
 	rawset(_G, "__NERG_LOADER_BUSY", loaderToken)
 end
 
+local DEFAULT_THEME = "New Year"
+local THEME_SEASON = "newyear2027"
 local PALETTES = {
+	["New Year"] = { "#EFC45C", "#090E1A", "#121B30", "#5B4B2E", "#FAF4E6" },
 	["Holly Crimson"] = { "#E84545", "#130908", "#211110", "#5A332A", "#FFF7EC" },
 	["Steel Azure"] = { "#5EA8FF", "#0A0E17", "#131B2B", "#2A3B59", "#EEF5FF" },
 	["Winter Frost"] = { "#BAE6FD", "#0B1118", "#15202B", "#354C63", "#F4FAFF" },
@@ -43,13 +47,14 @@ local PALETTES = {
 }
 
 local function readSavedTheme()
-	local chosen = "Holly Crimson"
+	local chosen = DEFAULT_THEME
 	pcall(function()
 		if isfile and readfile and isfile(V2_FILE) then
 			local rawJson = readfile(V2_FILE)
 			if type(rawJson) == "string" and #rawJson > 2 then
 				local decoded = httpService:JSONDecode(rawJson)
-				if type(decoded) == "table" and type(decoded.uiTheme) == "string" and PALETTES[decoded.uiTheme] then
+				if type(decoded) == "table" and decoded.uiThemeSeason == THEME_SEASON
+					and type(decoded.uiTheme) == "string" and PALETTES[decoded.uiTheme] then
 					chosen = decoded.uiTheme
 				end
 			end
@@ -116,7 +121,7 @@ local function initObsidianUi()
 	end
 
 	pcall(function()
-		local palette = PALETTES[readSavedTheme()] or PALETTES["Holly Crimson"]
+		local palette = PALETTES[readSavedTheme()] or PALETTES[DEFAULT_THEME]
 		if type(lib.Scheme) == "table" then
 			lib.Scheme.AccentColor = Color3.fromHex(palette[1])
 			lib.Scheme.BackgroundColor = Color3.fromHex(palette[2])
